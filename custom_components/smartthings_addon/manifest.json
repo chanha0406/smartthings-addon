@@ -1,6 +1,6 @@
 {
-  "domain": "smartthings_ac_ai",
-  "name": "SmartThings AC AI Comfort",
+  "domain": "smartthings_addon",
+  "name": "SmartThings 애드온",
   "codeowners": [],
   "documentation": "https://github.com/home-assistant/core/tree/dev/homeassistant/components/smartthings",
   "integration_type": "service",

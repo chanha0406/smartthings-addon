@@ -1,8 +1,10 @@
-# SmartThings AC AI Comfort
+# SmartThings 애드온
 
-Home Assistant 커스텀 통합. 공식 SmartThings 통합이 이미 붙어 있는 삼성·SmartThings 기기에, AI Comfort와 애드온 기능을 같은 기기로 붙인다.
+Home Assistant 커스텀 통합. 공식 SmartThings 통합이 이미 붙어 있는 삼성·SmartThings 기기에, AI Comfort와 그 밖 기능을 같은 기기로 붙인다.
 
-실행 중인 집 설정은 이 저장소와 별도로 `Docker/HA/config/custom_components/smartthings_ac_ai`를 쓴다. 이쪽이 그 코드의 독립 사본이다.
+도메인은 `smartthings_addon`이다.
+
+실행 중인 집 설정은 이 저장소와 별도로 `Docker/HA/config/custom_components/smartthings_addon`를 쓴다.
 
 ## 하는 일
 
@@ -15,12 +17,12 @@ Home Assistant 커스텀 통합. 공식 SmartThings 통합이 이미 붙어 있�
 
 ## 설치
 
-`custom_components/smartthings_ac_ai`를 Home Assistant 설정 디렉터리의 `custom_components/` 아래에 넣는다.
+`custom_components/smartthings_addon`을 Home Assistant 설정 디렉터리의 `custom_components/` 아래에 넣는다.
 
 `configuration.yaml`:
 
 ```yaml
-smartthings_ac_ai: {}
+smartthings_addon: {}
 ```
 
 Home Assistant를 재시작한다.

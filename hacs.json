@@ -1,5 +1,5 @@
 {
-  "name": "SmartThings AC AI Comfort",
+  "name": "SmartThings 애드온",
   "content_in_root": false,
   "render_readme": true,
   "homeassistant": "2026.1.0"

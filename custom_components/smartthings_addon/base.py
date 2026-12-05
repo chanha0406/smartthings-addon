@@ -1,4 +1,4 @@
-"""Shared base entity and capability lookup helpers for smartthings_ac_ai."""
+"""Shared base entity and capability lookup helpers for smartthings_addon."""
 
 from __future__ import annotations
 

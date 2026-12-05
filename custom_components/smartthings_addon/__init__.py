@@ -19,7 +19,7 @@ from homeassistant.helpers.typing import ConfigType
 
 _LOGGER = logging.getLogger(__name__)
 
-DOMAIN = "smartthings_ac_ai"
+DOMAIN = "smartthings_addon"
 
 CONFIG_SCHEMA = vol.Schema(
     {DOMAIN: vol.Schema({}, extra=vol.ALLOW_EXTRA)},
@@ -495,8 +495,8 @@ async def _attach_extra_entities(hass: HomeAssistant) -> None:
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Set up the SmartThings AC AI Comfort & extra device capabilities."""
-    _LOGGER.warning("smartthings_ac_ai: starting setup")
+    """Set up SmartThings addon capabilities on the official devices."""
+    _LOGGER.warning("smartthings_addon: starting setup")
     # Patch as early as possible so new climate/fan entities get patched in __init__.
     _patch_smartthings_climate()
     _patch_smartthings_fan()
