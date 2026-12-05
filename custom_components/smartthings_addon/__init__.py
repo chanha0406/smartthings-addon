@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import logging
 from datetime import timedelta
@@ -200,6 +201,240 @@ def _patch_homekit_hide_fan_button() -> bool:
     return True
 
 
+def _unavailable_commands(entity: Any) -> set[str]:
+    """Commands the device currently rejects, from samsungce.unavailableCapabilities."""
+    try:
+        from pysmartthings import Attribute, Capability
+    except ImportError:
+        return set()
+
+    status = entity.device.status.get(entity.component, {})
+    block = status.get(Capability.SAMSUNG_CE_UNAVAILABLE_CAPABILITIES)
+    if not block:
+        return set()
+    attr = block.get(Attribute.UNAVAILABLE_COMMANDS)
+    value = getattr(attr, "value", None)
+    if not isinstance(value, list):
+        return set()
+    return {str(item) for item in value}
+
+
+def _watch_unavailable_commands(entity: Any) -> None:
+    """Keep unavailableCommands in the climate entity so setters see live updates."""
+    try:
+        from pysmartthings import Capability
+    except ImportError:
+        return
+
+    cap = Capability.SAMSUNG_CE_UNAVAILABLE_CAPABILITIES
+    status = entity.device.status.get(entity.component, {})
+    if cap not in status or cap in getattr(entity, "_internal_state", {}):
+        return
+    entity._internal_state[cap] = status[cap]
+    if isinstance(getattr(entity, "capabilities", None), set):
+        entity.capabilities.add(cap)
+    try:
+        unsub = entity.client.add_device_capability_event_listener(
+            entity.device.device.device_id,
+            entity.component,
+            cap,
+            entity._update_handler,
+        )
+        entity.async_on_remove(unsub)
+    except Exception:
+        _LOGGER.debug("Could not subscribe to unavailable commands", exc_info=True)
+
+
+def _attr_list(entity: Any, capability: Any, attribute: Any) -> list[Any] | None:
+    try:
+        value = entity.get_attribute_value(capability, attribute)
+    except (KeyError, TypeError):
+        return None
+    return value if isinstance(value, list) else None
+
+
+async def _leave_ai_mode(entity: Any) -> bool:
+    """Switch AI/auto to cool so setpoint and fan commands the device blocked become valid."""
+    from pysmartthings import Attribute, Capability, Command
+
+    mode = entity.get_attribute_value(
+        Capability.AIR_CONDITIONER_MODE, Attribute.AIR_CONDITIONER_MODE
+    )
+    if mode not in (*_AI_MODE_ALIASES, "auto"):
+        return False
+    supported = (
+        entity.get_attribute_value(
+            Capability.AIR_CONDITIONER_MODE, Attribute.SUPPORTED_AC_MODES
+        )
+        or []
+    )
+    target = "cool" if "cool" in supported else ("wind" if "wind" in supported else None)
+    if target is None:
+        return False
+    _LOGGER.info(
+        "%s leaving %s for %s so a blocked AC command can run",
+        getattr(entity, "entity_id", entity.device.device.label),
+        mode,
+        target,
+    )
+    await entity.execute_device_command(
+        Capability.AIR_CONDITIONER_MODE,
+        Command.SET_AIR_CONDITIONER_MODE,
+        argument=target,
+    )
+    return True
+
+
+async def _nudge_setpoint(entity: Any, target: float) -> None:
+    """Move the cooling setpoint with raise/lower when setCoolingSetpoint is blocked."""
+    from pysmartthings import Attribute, Capability, Command
+
+    current = entity.target_temperature
+    if current is None:
+        await entity.execute_device_command(
+            Capability.THERMOSTAT_COOLING_SETPOINT,
+            Command.SET_COOLING_SETPOINT,
+            argument=target,
+        )
+        return
+    step = entity.target_temperature_step or 1
+    try:
+        steps = int(round((float(target) - float(current)) / float(step)))
+    except (TypeError, ValueError, ZeroDivisionError):
+        steps = 0
+    steps = max(-30, min(30, steps))
+    if steps == 0:
+        return
+    command = Command.RAISE_SETPOINT if steps > 0 else Command.LOWER_SETPOINT
+    for _ in range(abs(steps)):
+        await entity.execute_device_command(
+            Capability.CUSTOM_THERMOSTAT_SETPOINT_CONTROL,
+            command,
+        )
+
+
+def _patch_ac_set_commands(st_climate: Any) -> None:
+    """Honor commands the device marks unavailable, instead of sending a rejected call."""
+    from homeassistant.components.climate import (
+        ATTR_HVAC_MODE,
+        ClimateEntityFeature,
+        HVACMode,
+    )
+    from homeassistant.const import ATTR_TEMPERATURE
+    from pysmartthings import Attribute, Capability, Command
+
+    cls = st_climate.SmartThingsAirConditioner
+    if getattr(cls, "_ac_set_commands_patched", False):
+        return
+
+    orig_set_temperature = cls.async_set_temperature
+    orig_set_fan_mode = cls.async_set_fan_mode
+    orig_swing_modes = cls._determine_swing_modes
+    orig_features = cls._determine_supported_features
+
+    async def async_set_temperature(self: Any, **kwargs: Any) -> None:
+        if operation_mode := kwargs.get(ATTR_HVAC_MODE):
+            if operation_mode == HVACMode.OFF:
+                await self.async_turn_off()
+                return
+            if self.get_attribute_value(Capability.SWITCH, Attribute.SWITCH) == "off":
+                await self.async_turn_on()
+            await self.async_set_hvac_mode(operation_mode)
+        if ATTR_TEMPERATURE not in kwargs:
+            return
+        target = kwargs[ATTR_TEMPERATURE]
+        blocked = "thermostatCoolingSetpoint.setCoolingSetpoint" in _unavailable_commands(self)
+        if blocked and self.supports_capability(Capability.CUSTOM_THERMOSTAT_SETPOINT_CONTROL):
+            await _nudge_setpoint(self, float(target))
+            return
+        await self.execute_device_command(
+            Capability.THERMOSTAT_COOLING_SETPOINT,
+            Command.SET_COOLING_SETPOINT,
+            argument=target,
+        )
+
+    async def async_set_fan_mode(self: Any, fan_mode: str) -> None:
+        available = _attr_list(
+            self, Capability.AIR_CONDITIONER_FAN_MODE, Attribute.AVAILABLE_AC_FAN_MODES
+        )
+        blocked = "airConditionerFanMode.setFanMode" in _unavailable_commands(self)
+        not_available = bool(available) and fan_mode not in available
+        current = self.get_attribute_value(
+            Capability.AIR_CONDITIONER_FAN_MODE, Attribute.FAN_MODE
+        )
+        if fan_mode == current and not not_available:
+            return
+        if blocked or not_available:
+            if await _leave_ai_mode(self):
+                await asyncio.sleep(0.5)
+        await orig_set_fan_mode(self, fan_mode)
+
+    def _determine_swing_modes(self: Any) -> list[str] | None:
+        if "fanOscillationMode.setFanOscillationMode" in _unavailable_commands(self):
+            return None
+        available = _attr_list(
+            self, Capability.FAN_OSCILLATION_MODE, Attribute.AVAILABLE_FAN_OSCILLATION_MODES
+        )
+        if available:
+            modes = available
+        else:
+            modes = _attr_list(
+                self,
+                Capability.FAN_OSCILLATION_MODE,
+                Attribute.SUPPORTED_FAN_OSCILLATION_MODES,
+            )
+        if not modes:
+            return None
+        return [
+            st_climate.FAN_OSCILLATION_TO_SWING.get(mode, st_climate.SWING_OFF)
+            for mode in modes
+        ]
+
+    def _determine_supported_features(self: Any) -> ClimateEntityFeature:
+        features = orig_features(self)
+        if not self._determine_swing_modes():
+            features &= ~ClimateEntityFeature.SWING_MODE
+        return features
+
+    # orig_set_temperature is replaced wholesale; keep the reference so the patch is obvious.
+    del orig_set_temperature
+    del orig_swing_modes
+    cls.async_set_temperature = async_set_temperature
+    cls.async_set_fan_mode = async_set_fan_mode
+    cls._determine_swing_modes = _determine_swing_modes
+    cls._determine_supported_features = _determine_supported_features
+    cls._ac_set_commands_patched = True
+    _LOGGER.info("Patched AC setpoint/fan/swing to follow unavailable commands")
+
+
+def _patch_media_player_source() -> bool:
+    """Show TV input as the same key the source list offers, and set that id."""
+    try:
+        from homeassistant.components.smartthings.media_player import (
+            MEDIA_SOURCE_ID_TO_HA_KEY,
+            SmartThingsMediaPlayer,
+        )
+    except ImportError:
+        _LOGGER.debug("SmartThings media player module not importable yet")
+        return False
+
+    if getattr(SmartThingsMediaPlayer, "_source_key_patched", False):
+        return True
+
+    original = SmartThingsMediaPlayer.source.fget
+
+    def source(self: Any) -> str | None:
+        raw = original(self)
+        if not isinstance(raw, str):
+            return raw
+        return MEDIA_SOURCE_ID_TO_HA_KEY.get(raw, raw)
+
+    SmartThingsMediaPlayer.source = property(source)
+    SmartThingsMediaPlayer._source_key_patched = True
+    _LOGGER.info("Patched SmartThings media player source to match source_list keys")
+    return True
+
+
 def _patch_smartthings_climate() -> bool:
     """Import and patch the built-in SmartThings climate platform."""
     try:
@@ -216,6 +451,7 @@ def _patch_smartthings_climate() -> bool:
     _patch_determine_hvac_modes(st_climate)
     _patch_set_hvac_mode(st_climate)
     _patch_preset_labels(st_climate)
+    _patch_ac_set_commands(st_climate)
     return True
 
 
@@ -244,8 +480,13 @@ def _refresh_climate_entities(hass: HomeAssistant) -> list[str]:
                     type(entity).__name__,
                 )
                 continue
+            _watch_unavailable_commands(entity)
             modes = entity._determine_hvac_modes()
             entity._attr_hvac_modes = modes
+            if hasattr(entity, "_determine_swing_modes"):
+                entity._attr_swing_modes = entity._determine_swing_modes()
+            if hasattr(entity, "_determine_supported_features"):
+                entity._attr_supported_features = entity._determine_supported_features()
             preset_modes = entity._determine_preset_modes() or []
             entity._attr_preset_modes = [
                 _PRESET_LABELS.get(mode, mode) for mode in preset_modes
@@ -501,6 +742,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     _patch_smartthings_climate()
     _patch_smartthings_fan()
     _patch_homekit_hide_fan_button()
+    _patch_media_player_source()
     platforms_loaded = False
 
     async def _refresh_modes(_: Event | None = None) -> None:
@@ -533,6 +775,11 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     hass.data[DOMAIN] = {"patched": True}
     hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _refresh_modes)
     # Climate entities can still be finishing setup when STARTED fires.
-    async_call_later(hass, 10, lambda _now: hass.async_create_task(_refresh_modes()))
+    # async_call_later may invoke the job off the loop; schedule the task back on it.
+    def _refresh_later(_now: Any) -> None:
+        hass.loop.call_soon_threadsafe(lambda: hass.async_create_task(_refresh_modes()))
+
+    async_call_later(hass, 10, _refresh_later)
     hass.async_create_task(_refresh_modes())
+    _patch_media_player_source()
     return True

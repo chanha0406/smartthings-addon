@@ -35,7 +35,7 @@ async def async_setup_platform(
                     SmartThingsWaterAmountNumber(
                         data.client,
                         device,
-                        f"{device.device.label} 출수량",
+                        "출수량",
                     )
                 )
     if entities:

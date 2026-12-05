@@ -87,7 +87,7 @@ def has_active_capability(
 class SmartThingsExtraEntity(Entity):
     """Lightweight SmartThings entity supporting both enum and custom string capabilities."""
 
-    _attr_has_entity_name = False
+    _attr_has_entity_name = True
     _attr_should_poll = False
 
     def __init__(

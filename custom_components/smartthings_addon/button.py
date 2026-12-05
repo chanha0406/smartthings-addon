@@ -36,6 +36,15 @@ _BUTTON_SPECS: tuple[tuple[str, str, str | None, str, str, str, str], ...] = (
     # 에어컨 자동 건조 시작 / 중지
     ("main", "samsungce.airConditionerAutoDry", "operatingState", "start", "auto_dry_start", "자동 건조 시작", "mdi:fan-auto"),
     ("main", "samsungce.airConditionerAutoDry", "operatingState", "stop", "auto_dry_stop", "자동 건조 중지", "mdi:fan-off"),
+    ("main", "custom.autoCleaningMode", "operatingState", "setOperatingState", "auto_clean_start", "자동 세척 시작", "mdi:play", "autoClean"),
+    ("main", "custom.autoCleaningMode", "operatingState", "stop", "auto_clean_stop", "자동 세척 중지", "mdi:stop"),
+    ("main", "samsungce.selfCheck", "status", "startSelfCheck", "self_check_start", "자가진단 시작", "mdi:stethoscope"),
+    ("main", "samsungce.selfCheck", "status", "cancelSelfCheck", "self_check_cancel", "자가진단 취소", "mdi:close"),
+    ("main", "custom.dustFilter", "dustFilterStatus", "resetDustFilter", "dust_filter_reset", "먼지 필터 초기화", "mdi:air-filter"),
+    ("main", "custom.welcomeCareMode", "welcomeCareMode", "turnWelcomeCareOn", "welcome_care_on", "웰컴 케어 켜기", "mdi:weather-windy"),
+    ("main", "custom.periodicSensing", "periodicSensing", "triggerManualSensing", "periodic_sensing_now", "지금 감지", "mdi:radar"),
+    ("main", "samsungce.audioVolumeLevel", "volumeLevel", "volumeUp", "audio_volume_up", "알림 음량 올리기", "mdi:volume-plus"),
+    ("main", "samsungce.audioVolumeLevel", "volumeLevel", "volumeDown", "audio_volume_down", "알림 음량 내리기", "mdi:volume-minus"),
 )
 
 # Friendly Korean labels & icons for Galaxy Home Mini IR_OCF stateless*Button values
@@ -69,8 +78,9 @@ async def async_setup_platform(
     entities: list[ButtonEntity] = []
     for data in get_smartthings_data_entries(hass):
         for device in data.devices.values():
-            label = device.device.label
-            for comp, cap, check_attr, cmd, suffix, ko_label, icon in _BUTTON_SPECS:
+            for spec in _BUTTON_SPECS:
+                comp, cap, check_attr, cmd, suffix, ko_label, icon, *extra = spec
+                argument = extra[0] if extra else None
                 if not has_active_capability(device, comp, cap, check_attr):
                     continue
                 entities.append(
@@ -81,8 +91,9 @@ async def async_setup_platform(
                         cap,
                         cmd,
                         suffix,
-                        f"{label} {ko_label}",
+                        ko_label,
                         icon,
+                        argument=argument,
                     )
                 )
 
@@ -122,7 +133,7 @@ async def async_setup_platform(
                                     cap_str,
                                     "setButton",
                                     f"ir_{btn_name}",
-                                    f"{label} {ko_label}",
+                                    ko_label,
                                     icon,
                                     argument=btn_name,
                                 )

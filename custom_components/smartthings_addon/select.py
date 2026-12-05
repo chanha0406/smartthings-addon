@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import unicodedata
 from typing import Any
 
 from pysmartthings import Attribute, Capability, Command
@@ -22,6 +23,8 @@ _LOGGER = logging.getLogger(__name__)
 _SELECT_SPECS: tuple[tuple[str, str, str, str, str, bool, str, str, str], ...] = (
     # 거실·침실 에어컨 옵션 모드 (무풍, 취침, 무풍취침, 저소음, 스마트 등)
     ("main", "custom.airConditionerOptionalMode", "acOptionalMode", "supportedAcOptionalMode", "setAcOptionalMode", False, "ac_optional_mode", "옵션 모드", "mdi:weather-windy"),
+    ("main", "custom.autoCleaningMode", "autoCleaningMode", "supportedAutoCleaningModes", "setAutoCleaningMode", False, "auto_clean_mode", "자동 세척", "mdi:auto-fix"),
+    ("main", "samsungce.welcomeAirCare", "welcomeAirCareMode", "supportedWelcomeAirCareModes", "setWelcomeAirCareMode", False, "welcome_air_care", "웰컴 에어케어", "mdi:weather-windy"),
     # 거실 공기청정기 부스터 무드등 밝기 / 색온도
     ("booster", "samsungce.statefulLamp", "brightnessLevel", "supportedBrightnessLevel", "setBrightnessLevel", False, "booster_brightness", "부스터 밝기", "mdi:brightness-6"),
     ("booster", "samsungce.colorTemperature", "colorTemperature", "supportedColorTemperatures", "setColorTemperature", True, "booster_color_temp", "부스터 색온도", "mdi:thermometer-lines"),
@@ -41,14 +44,29 @@ _SELECT_SPECS: tuple[tuple[str, str, str, str, str, bool, str, str, str], ...] =
     ("main", "custom.picturemode", "pictureMode", "supportedPictureModes", "setPictureMode", False, "picture_mode", "화면 모드", "mdi:television-shimmer"),
     ("main", "custom.soundmode", "soundMode", "supportedSoundModes", "setSoundMode", False, "sound_mode", "사운드 모드", "mdi:surround-sound"),
     ("main", "samsungvd.mediaInputSource", "inputSource", "supportedInputSourcesMap", "setInputSource", False, "input_source", "입력 소스", "mdi:video-input-hdmi"),
+    ("main", "custom.periodicSensing", "automaticExecutionMode", "supportedAutomaticExecutionMode", "setAutomaticExecutionMode", False, "periodic_sensing_mode", "주기 감지 모드", "mdi:radar"),
+    ("booster", "samsungce.fanMode", "fanMode", "supportedFanModes", "setFanMode", False, "booster_fan_mode", "부스터 풍속", "mdi:fan"),
+    ("hood", "samsungce.hoodFanSpeed", "hoodFanSpeed", "supportedHoodFanSpeed", "setHoodFanSpeed", True, "hood_fan_speed", "후드 풍속", "mdi:fan"),
 )
 
-# Capabilities whose set* command expects the "id" from a companion *Map attribute
-# while the state attribute & UI options use the localized "name".
+# Input source is the exception: the command argument is the map id (HDMI1),
+# while the UI shows the localized name. Picture and sound modes are the
+# opposite — setPictureMode/setSoundMode apply only when given the display
+# name. Sending the map id returns success and leaves the panel unchanged.
 _OPTIONS_MAP_ATTR: dict[str, str] = {
-    "custom.picturemode": "supportedPictureModesMap",
-    "custom.soundmode": "supportedSoundModesMap",
+    "samsungvd.mediaInputSource": "supportedInputSourcesMap",
 }
+
+# The TV accepts setPictureMode/setSoundMode but keeps reporting the previous
+# name (거실 TV pictureMode has stayed "표준 화면" since 2026-12-02). Home
+# Assistant then draws that stale value, so choosing 최적 화면 snaps back to
+# 표준 화면. Hold the choice until the device timestamp actually moves.
+_HOLD_UNTIL_REPORTED = frozenset({"custom.picturemode", "custom.soundmode"})
+
+
+def _norm(value: Any) -> str:
+    """Compare Samsung localized names independent of NFC/NFD."""
+    return unicodedata.normalize("NFC", str(value)).strip()
 
 
 async def async_setup_platform(
@@ -61,7 +79,6 @@ async def async_setup_platform(
     entities: list[SelectEntity] = []
     for data in get_smartthings_data_entries(hass):
         for device in data.devices.values():
-            label = device.device.label
             main_status = device.status.get("main", {})
 
             # Existing Navien mat warm/cool mode select (keep unique_id unchanged)
@@ -100,7 +117,7 @@ async def async_setup_platform(
                         cmd,
                         cast_int,
                         suffix,
-                        f"{label} {ko_label}",
+                        ko_label,
                         icon,
                     )
                 )
@@ -164,6 +181,17 @@ class SmartThingsExtraSelect(SmartThingsExtraEntity, SelectEntity):
         self._command = command
         self._cast_int = cast_int
         self._attr_icon = icon
+        self._held_option: str | None = None
+        self._held_timestamp: Any = None
+
+    def _option_map(self) -> list[dict[str, Any]]:
+        map_attr = _OPTIONS_MAP_ATTR.get(self._cap_name)
+        raw = self._read_value(map_attr) if map_attr else None
+        if not isinstance(raw, list) and str(self._options_key).endswith("Map"):
+            raw = self._read_value(self._options_key)
+        if not isinstance(raw, list):
+            return []
+        return [item for item in raw if isinstance(item, dict) and "id" in item]
 
     @property
     def options(self) -> list[str]:
@@ -172,25 +200,94 @@ class SmartThingsExtraSelect(SmartThingsExtraEntity, SelectEntity):
             return []
         result: list[str] = []
         for item in raw:
-            if isinstance(item, dict) and "id" in item:
-                result.append(str(item["id"]))
+            if isinstance(item, dict):
+                name = item.get("name")
+                result.append(str(name) if name else str(item.get("id")))
             else:
                 result.append(str(item))
         return result
 
+    def _status_obj(self, attr_name: str) -> Any:
+        comp_status = self._device.status.get(self._component, {})
+        cap = comp_status.get(self._cap_key, {})
+        obj = cap.get(attr_name)
+        if obj is not None:
+            return obj
+        for key, value in cap.items():
+            if str(key) == attr_name or getattr(key, "value", None) == attr_name:
+                return value
+        return None
+
+    def _reported_option(self) -> str | None:
+        val = self._read_value(self._attr_key)
+        if val is None:
+            return None
+        for item in self._option_map():
+            if str(item.get("id")) == str(val) and item.get("name"):
+                return str(item["name"])
+        return str(val)
+
     @property
     def current_option(self) -> str | None:
-        val = self._read_value(self._attr_key)
-        return str(val) if val is not None else None
+        reported = self._reported_option()
+        if self._cap_name not in _HOLD_UNTIL_REPORTED or self._held_option is None:
+            return reported
+        if reported == self._held_option:
+            self._held_option = None
+            return reported
+        status = self._status_obj(self._attr_key)
+        ts = getattr(status, "timestamp", None)
+        newer = False
+        if self._held_timestamp is not None and ts is not None:
+            try:
+                newer = ts > self._held_timestamp
+            except TypeError:
+                newer = False
+        if newer:
+            self._held_option = None
+            return reported
+        return self._held_option
+
+    def _handle_capability_event(self, event: Any) -> None:
+        super()._handle_capability_event(event)
+        if self._cap_name not in _HOLD_UNTIL_REPORTED or self._held_option is None:
+            return
+        attr = getattr(event, "attribute", None)
+        attr_str = str(getattr(attr, "value", attr))
+        if attr_str != self._attr_key:
+            return
+        ts = getattr(event, "timestamp", None)
+        if self._held_timestamp is not None and ts is not None and ts <= self._held_timestamp:
+            return
+        reported = self._reported_option()
+        if reported == self._held_option:
+            self._held_option = None
+            return
+        if ts is None:
+            return
+        self._held_option = None
 
     async def async_select_option(self, option: str) -> None:
         arg: Any = int(float(option)) if self._cast_int else option
-        map_attr = _OPTIONS_MAP_ATTR.get(self._cap_name)
-        if map_attr:
-            raw_map = self._read_value(map_attr)
-            if isinstance(raw_map, list):
-                for item in raw_map:
-                    if isinstance(item, dict) and item.get("name") == option and "id" in item:
-                        arg = str(item["id"])
-                        break
-        await self._send_command(self._command, arg)
+        wanted = _norm(option)
+        for item in self._option_map():
+            name = item.get("name")
+            if name is not None and _norm(name) == wanted:
+                arg = str(item["id"])
+                break
+            if str(item.get("id")) == option:
+                arg = str(item["id"])
+                break
+        hold = self._cap_name in _HOLD_UNTIL_REPORTED
+        if hold:
+            status = self._status_obj(self._attr_key)
+            self._held_timestamp = getattr(status, "timestamp", None)
+            self._held_option = option
+        try:
+            await self._send_command(self._command, arg)
+        except Exception:
+            if hold:
+                self._held_option = None
+            raise
+        if self._held_option is not None:
+            self.async_write_ha_state()

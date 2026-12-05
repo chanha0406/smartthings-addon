@@ -33,7 +33,6 @@ async def async_setup_platform(
     entities: list[BinarySensorEntity] = []
     for data in get_smartthings_data_entries(hass):
         for device in data.devices.values():
-            label = device.device.label
             for comp_id in ("burner-01", "burner-02", "burner-03", "burner-04"):
                 if has_active_capability(
                     device, comp_id, "samsungce.cooktopPanDetection", "detected"
@@ -44,7 +43,7 @@ async def async_setup_platform(
                             data.client,
                             device,
                             comp_id,
-                            f"{label} {bname} 냄비 감지",
+                            f"{bname} 냄비 감지",
                         )
                     )
     if entities:

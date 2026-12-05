@@ -39,6 +39,17 @@ _SWITCH_SPECS: tuple[tuple[str, str, str, Any, str, Any, str, Any, str, str, str
     ("main", "samsungce.washerBubbleSoak", "status", "on", "on", None, "off", None, "bubble_soak", "버블 불림", "mdi:chart-bubble"),
     # 에어컨 자동 건조 설정
     ("main", "samsungce.airConditionerAutoDry", "autoDryEnabled", True, "enableAutoDry", None, "disableAutoDry", None, "auto_dry_enabled", "자동 건조", "mdi:fan-auto"),
+    # 에어컨 탈취 / 굿슬립 화면 / 원격 공기 데이터
+    ("main", "custom.airConditionerOdorController", "notificationEnabled", "on", "setNotificationEnabled", "on", "setNotificationEnabled", "off", "odor_notify", "탈취 알림", "mdi:bell-outline"),
+    ("main", "custom.airConditionerOdorController", "airConditionerOdorControllerState", "on", "setAirConditionerOdorControllerState", "on", "setAirConditionerOdorControllerState", "off", "odor_state", "탈취", "mdi:scent"),
+    ("main", "samsungce.aiGoodSleep", "displayNightMode", "on", "setDisplayNightMode", "on", "setDisplayNightMode", "off", "good_sleep_display", "굿슬립 화면 야간모드", "mdi:theme-light-dark"),
+    ("main", "samsungce.remoteAirDataControl", "status", "on", "setStatus", "on", "setStatus", "off", "remote_air_data", "원격 공기 데이터", "mdi:cloud-sync"),
+    # 공기청정기 주기 감지 / 어린이 잠금 / 냉장고 정온 / TV 음소거
+    ("main", "custom.periodicSensing", "periodicSensing", "on", "periodicSensingOn", None, "periodicSensingOff", None, "periodic_sensing_switch", "주기 감지", "mdi:radar"),
+    ("main", "samsungce.kidsLockControl", "lockState", "locked", "lock", None, "unlock", None, "kids_lock", "어린이 잠금", "mdi:lock"),
+    ("main", "samsungce.hybridPreciseCooling", "hybridPreciseCooling", "on", "on", None, "off", None, "hybrid_precise_cooling", "하이브리드 정온", "mdi:snowflake"),
+    ("main", "samsungce.aiPreciseCooling", "aiPreciseCooling", "on", "on", None, "off", None, "ai_precise_cooling", "AI 정온", "mdi:snowflake-thermometer"),
+    ("main", "audioMute", "mute", "muted", "mute", None, "unmute", None, "audio_mute", "음소거", "mdi:volume-mute"),
 )
 
 
@@ -52,7 +63,6 @@ async def async_setup_platform(
     entities: list[SwitchEntity] = []
     for data in get_smartthings_data_entries(hass):
         for device in data.devices.values():
-            label = device.device.label
             for (
                 comp,
                 cap,
@@ -83,7 +93,7 @@ async def async_setup_platform(
                         off_cmd,
                         off_arg,
                         suffix,
-                        f"{label} {ko_label}",
+                        ko_label,
                         icon,
                     )
                 )
