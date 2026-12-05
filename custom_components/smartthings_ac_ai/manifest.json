@@ -1,0 +1,9 @@
+{
+  "domain": "smartthings_ac_ai",
+  "name": "SmartThings AC AI Comfort",
+  "codeowners": [],
+  "documentation": "https://github.com/home-assistant/core/tree/dev/homeassistant/components/smartthings",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "version": "1.0.3"
+}
